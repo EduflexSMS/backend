@@ -37,11 +37,16 @@ router.get('/student/:identifier', async (req, res) => {
         const subjectMap = {};
         subjects.forEach(s => { subjectMap[s.name] = s; });
 
-        const teachers = await User.find({ role: 'teacher' }).select('username name assignedSubject image description').lean();
+        const teachers = await User.find({ role: 'teacher' }).select('username name assignedSubject assignedSubjects image description').lean();
         const teacherMap = {};
         teachers.forEach(t => {
             if (t.assignedSubject) {
                 teacherMap[t.assignedSubject] = t;
+            }
+            if (Array.isArray(t.assignedSubjects)) {
+                t.assignedSubjects.forEach(sub => {
+                    if (sub) teacherMap[sub] = t;
+                });
             }
         });
 

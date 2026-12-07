@@ -66,36 +66,35 @@ exports.seedTeachers = async (req, res) => {
                     password: 'password',
                     role: 'teacher',
                     assignedSubject: subject.name,
+                    assignedSubjects: [subject.name],
                     image: data.image,
                     description: data.description
                 });
                 results.push(`Created: ${data.username}`);
             } else {
-                userExists.assignedSubject = subject.name;
+                const merged = Array.from(new Set([...(userExists.assignedSubjects || []), ...(userExists.assignedSubject ? [userExists.assignedSubject] : []), subject.name].filter(Boolean)));
+                userExists.assignedSubjects = merged;
+                userExists.assignedSubject = merged[0] || subject.name;
                 userExists.role = 'teacher';
-                userExists.image = data.image;
-                userExists.description = data.description;
+                if (!userExists.image && data.image) userExists.image = data.image;
+                if (!userExists.description && data.description) userExists.description = data.description;
                 await userExists.save();
                 results.push(`Updated: ${data.username}`);
             }
         }
 
-
-        // Cleanup: Remove teachers not in the list
-        const allowedUsernames = teacherData.map(t => t.username);
-        const cleanupResult = await User.deleteMany({
-            role: 'teacher',
-            username: { $nin: allowedUsernames }
-        });
-
-        if (cleanupResult.deletedCount > 0) {
-            results.push(`Cleaned up ${cleanupResult.deletedCount} old teacher accounts.`);
-        }
-
+        // Note: Custom teacher accounts created through the admin panel are intentionally preserved.
         res.json({ message: "Seeding Complete", details: results });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
+};
+
+const getNormalizedTeacherSubjects = (user) => {
+    const raw = [];
+    if (Array.isArray(user?.assignedSubjects)) raw.push(...user.assignedSubjects);
+    if (user?.assignedSubject) raw.push(user.assignedSubject);
+    return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
 };
 
 const generateToken = (id) => {
@@ -121,11 +120,13 @@ exports.loginUser = async (req, res) => {
                 });
             }
 
+            const assignedSubjects = getNormalizedTeacherSubjects(user);
             res.json({
                 _id: user._id,
                 username: user.username,
                 role: user.role,
-                assignedSubject: user.assignedSubject,
+                assignedSubject: assignedSubjects[0] || user.assignedSubject || '',
+                assignedSubjects,
                 token: generateToken(user._id),
             });
         } else {
@@ -172,25 +173,32 @@ exports.registerUser = async (req, res) => {
 // @access  Private (Admin)
 exports.createTeacher = async (req, res) => {
     try {
-        const { username, password, assignedSubject, description, image } = req.body;
+        const { username, password, assignedSubject, assignedSubjects, description, image } = req.body;
 
-        if (!username || !password || !assignedSubject) {
-            return res.status(400).json({ message: 'Username, password, and assigned subject are required' });
+        if (!username || !password) {
+            return res.status(400).json({ message: 'Username and password are required' });
         }
 
-        const userExists = await User.findOne({ username });
+        const cleanUsername = username.trim();
+        const userExists = await User.findOne({ username: cleanUsername });
 
         if (userExists) {
             return res.status(400).json({ message: 'User already exists' });
         }
 
+        const rawList = Array.isArray(assignedSubjects)
+            ? assignedSubjects
+            : (assignedSubject ? [assignedSubject] : []);
+        const normalizedSubjects = Array.from(new Set(rawList.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
+
         // Enforce teacher role
         const user = await User.create({
-            username,
+            username: cleanUsername,
             password,
             plainPassword: password,
             role: 'teacher',
-            assignedSubject,
+            assignedSubject: normalizedSubjects[0] || '',
+            assignedSubjects: normalizedSubjects,
             description: description || '',
             image: image || ''
         });
@@ -201,6 +209,7 @@ exports.createTeacher = async (req, res) => {
                 username: user.username,
                 role: user.role,
                 assignedSubject: user.assignedSubject,
+                assignedSubjects: user.assignedSubjects,
                 description: user.description,
                 image: user.image,
                 plainPassword: user.plainPassword || password
@@ -219,15 +228,45 @@ exports.createTeacher = async (req, res) => {
 exports.updateTeacher = async (req, res) => {
     try {
         const { id } = req.params;
-        const { username, password, assignedSubject, description, image } = req.body;
+        const { username, password, assignedSubject, assignedSubjects, description, image } = req.body;
 
         const teacher = await User.findById(id);
         if (!teacher || teacher.role !== 'teacher') {
             return res.status(404).json({ message: 'Teacher not found' });
         }
 
-        if (username) teacher.username = username;
-        if (assignedSubject) teacher.assignedSubject = assignedSubject;
+        if (username !== undefined && username.trim()) {
+            const cleanUsername = username.trim();
+            if (cleanUsername !== teacher.username) {
+                const duplicate = await User.findOne({ username: cleanUsername, _id: { $ne: id } });
+                if (duplicate) {
+                    return res.status(400).json({ message: `Username "${cleanUsername}" is already in use` });
+                }
+                teacher.username = cleanUsername;
+            }
+        }
+
+        if (assignedSubjects !== undefined && Array.isArray(assignedSubjects)) {
+            const normalized = Array.from(new Set(assignedSubjects.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
+            teacher.assignedSubjects = normalized;
+            teacher.assignedSubject = normalized[0] || '';
+        } else if (assignedSubject !== undefined) {
+            const cleanSub = typeof assignedSubject === 'string' ? assignedSubject.trim() : '';
+            if (cleanSub) {
+                const merged = Array.from(new Set([cleanSub, ...(teacher.assignedSubjects || [])].filter(Boolean)));
+                teacher.assignedSubjects = merged;
+                teacher.assignedSubject = cleanSub;
+            } else {
+                teacher.assignedSubjects = [];
+                teacher.assignedSubject = '';
+            }
+        } else {
+            // Sync legacy docs
+            const normalized = getNormalizedTeacherSubjects(teacher);
+            teacher.assignedSubjects = normalized;
+            teacher.assignedSubject = normalized[0] || '';
+        }
+
         if (description !== undefined) teacher.description = description;
         if (image !== undefined) teacher.image = image;
         if (password) {
@@ -241,9 +280,10 @@ exports.updateTeacher = async (req, res) => {
             username: teacher.username,
             role: teacher.role,
             assignedSubject: teacher.assignedSubject,
+            assignedSubjects: teacher.assignedSubjects,
             description: teacher.description,
             image: teacher.image,
-            plainPassword: teacher.plainPassword || password
+            plainPassword: teacher.plainPassword || password || 'password'
         });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -274,6 +314,9 @@ exports.getTeachers = async (req, res) => {
         const teachers = await User.find({ role: 'teacher' }).select('-password');
         const formattedTeachers = teachers.map(t => {
             const obj = t.toObject();
+            const assignedSubjects = getNormalizedTeacherSubjects(obj);
+            obj.assignedSubjects = assignedSubjects;
+            obj.assignedSubject = assignedSubjects[0] || obj.assignedSubject || '';
             if (!obj.plainPassword) obj.plainPassword = 'password';
             return obj;
         });

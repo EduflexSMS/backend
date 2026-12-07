@@ -3,33 +3,47 @@ const Student = require('../models/Student');
 const Subject = require('../models/Subject');
 const User = require('../models/User');
 
+const getNormalizedSubjects = (teacher) => {
+    const raw = [];
+    if (Array.isArray(teacher?.assignedSubjects)) raw.push(...teacher.assignedSubjects);
+    if (teacher?.assignedSubject) raw.push(teacher.assignedSubject);
+    return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
+};
+
 exports.getPaymentStats = async (req, res) => {
     try {
         const { teacherId } = req.params;
-        const { month, year } = req.query;
+        const { month, year, subject: requestedSubject } = req.query;
 
         const teacher = await User.findById(teacherId);
         if (!teacher || teacher.role !== 'teacher') {
             return res.status(404).json({ message: 'Teacher not found' });
         }
 
-        // Find the subject assigned to this teacher
-        // Note: The User model has 'assignedSubject' as a String (Subject Name). 
-        // We should look up the Subject document to get the ID and Fee.
-        const subject = await Subject.findOne({ name: teacher.assignedSubject });
+        const availableSubjects = getNormalizedSubjects(teacher);
+        const targetSubjectName = requestedSubject || availableSubjects[0] || '';
+
+        if (!targetSubjectName) {
+            return res.status(404).json({
+                message: 'No subject is currently assigned to this teacher.',
+                teacherName: teacher.username,
+                availableSubjects: []
+            });
+        }
+
+        const subject = await Subject.findOne({ name: targetSubjectName });
 
         if (!subject) {
-            return res.status(404).json({ message: 'Assigned subject not found' });
+            return res.status(404).json({
+                message: `Assigned subject "${targetSubjectName}" not found.`,
+                teacherName: teacher.username,
+                availableSubjects
+            });
         }
 
         const monthIndex = parseInt(month);
         const yearInt = parseInt(year);
 
-        // 1. Calculate Total Collected Fees for this Subject & Month
-        // We need to find all students enrolled in this subject who have paid for this month.
-        // NOTE: The current Student model structure makes this query a bit complex.
-
-        // Find students enrolled in this subject
         const students = await Student.find({ "enrollments.subject": subject.name });
 
         let paidCount = 0;
@@ -38,7 +52,6 @@ exports.getPaymentStats = async (req, res) => {
         students.forEach(student => {
             const enrollment = student.enrollments.find(e => e.subject === subject.name);
             if (enrollment) {
-                // Skip free-card students for teacher payments
                 if (enrollment.isFreeCard) {
                     return;
                 }
@@ -61,7 +74,6 @@ exports.getPaymentStats = async (req, res) => {
             }
         });
 
-        // 2. Check if a payment has already been made to the teacher for this month
         const existingPayment = await TeacherPayment.findOne({
             teacher: teacherId,
             subject: subject._id,
@@ -72,6 +84,7 @@ exports.getPaymentStats = async (req, res) => {
         res.json({
             teacherName: teacher.username,
             subjectName: subject.name,
+            availableSubjects,
             subjectFee: subject.fee || 0,
             paidStudentCount: paidCount,
             totalCollected: totalCollected,
@@ -87,13 +100,15 @@ exports.getPaymentStats = async (req, res) => {
 
 exports.createPayment = async (req, res) => {
     try {
-        const { teacherId, month, year, totalCollected, paidAmount } = req.body;
+        const { teacherId, month, year, totalCollected, paidAmount, subject: requestedSubject } = req.body;
 
         const teacher = await User.findById(teacherId);
         if (!teacher) return res.status(404).json({ message: 'Teacher not found' });
 
-        const subject = await Subject.findOne({ name: teacher.assignedSubject });
-        if (!subject) return res.status(404).json({ message: 'Subject not found' });
+        const availableSubjects = getNormalizedSubjects(teacher);
+        const targetSubjectName = requestedSubject || availableSubjects[0] || '';
+        const subject = targetSubjectName ? await Subject.findOne({ name: targetSubjectName }) : null;
+        if (!subject) return res.status(404).json({ message: 'Assigned subject not found for this teacher' });
 
         const monthIndex = parseInt(month);
         const yearInt = parseInt(year);

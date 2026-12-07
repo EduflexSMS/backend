@@ -5,7 +5,8 @@ const userSchema = new mongoose.Schema({
     username: { type: String, required: true, unique: true },
     password: { type: String, required: true },
     role: { type: String, default: 'admin' },
-    assignedSubject: { type: String }, // For teachers
+    assignedSubject: { type: String }, // Primary assigned subject for teachers (kept for compatibility)
+    assignedSubjects: { type: [String], default: [] }, // Multiple assigned subjects for teachers
     image: { type: String }, // URL or path to image
     description: { type: String }, // Teacher qualifications/bio
     plainPassword: { type: String } // Plaintext credential readable by admin

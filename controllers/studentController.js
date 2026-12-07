@@ -423,13 +423,40 @@ exports.updateGrade = async (req, res) => {
             // 1. Update Student grade
             await Student.updateMany({ grade: oldGrade }, { $set: { grade: newGradeName } });
 
-            // 2. Update Subject gradeSchedules
+            // 2. Update Subject gradeSchedules & excludedGrades
             const Subject = require('../models/Subject');
             await Subject.updateMany(
                 { "gradeSchedules.grade": oldGrade },
                 { "$set": { "gradeSchedules.$[elem].grade": newGradeName } },
                 { arrayFilters: [{ "elem.grade": oldGrade }] }
             );
+            await Subject.updateMany(
+                { excludedGrades: oldGrade },
+                { "$set": { "excludedGrades.$[elem]": newGradeName } },
+                { arrayFilters: [{ "elem": oldGrade }] }
+            );
+
+            // Migrate any configured tute price keys ending with ::oldGrade
+            const tuteSetting = await Setting.findOne({ key: 'tute_prices_config' });
+            if (tuteSetting && tuteSetting.value && tuteSetting.value.classPrices) {
+                const updatedPrices = {};
+                let priceChanged = false;
+                const oldSuffix = `::${oldGrade}`;
+                for (const [key, val] of Object.entries(tuteSetting.value.classPrices)) {
+                    if (key.endsWith(oldSuffix)) {
+                        const subjPart = key.slice(0, key.length - oldSuffix.length);
+                        updatedPrices[`${subjPart}::${newGradeName}`] = val;
+                        priceChanged = true;
+                    } else {
+                        updatedPrices[key] = val;
+                    }
+                }
+                if (priceChanged) {
+                    tuteSetting.value.classPrices = updatedPrices;
+                    tuteSetting.markModified('value');
+                    await tuteSetting.save();
+                }
+            }
 
             // 3. Update Exam grade
             const Exam = require('../models/Exam');
@@ -478,11 +505,16 @@ exports.deleteGrade = async (req, res) => {
             await settingRecord.save();
         }
 
-        // Remove from Subject grade schedules
+        // Remove from Subject grade schedules & excludedGrades
         const Subject = require('../models/Subject');
         await Subject.updateMany(
             {},
-            { $pull: { gradeSchedules: { grade: gradeToDelete } } }
+            {
+                $pull: {
+                    gradeSchedules: { grade: gradeToDelete },
+                    excludedGrades: gradeToDelete
+                }
+            }
         );
 
         res.json({ message: `Grade "${gradeToDelete}" deleted successfully` });
@@ -595,7 +627,24 @@ exports.updateStudent = async (req, res) => {
         const student = await Student.findById(id);
         if (!student) return res.status(404).json({ message: 'Student not found' });
 
-        // Update basic fields
+        if (updateData.indexNumber !== undefined) {
+            const cleanIdx = String(updateData.indexNumber).trim();
+            if (!cleanIdx) {
+                return res.status(400).json({ message: 'Index Number cannot be empty' });
+            }
+            if (cleanIdx !== student.indexNumber) {
+                const duplicate = await Student.findOne({ indexNumber: cleanIdx, _id: { $ne: id } });
+                if (duplicate) {
+                    return res.status(400).json({ message: `Index Number "${cleanIdx}" is already assigned to ${duplicate.name}` });
+                }
+            }
+            updateData.indexNumber = cleanIdx;
+        }
+        if (updateData.name !== undefined) updateData.name = String(updateData.name).trim();
+        if (updateData.mobile !== undefined) updateData.mobile = String(updateData.mobile).trim();
+        if (updateData.grade !== undefined) updateData.grade = String(updateData.grade).trim();
+
+        // Update basic fields (keeps existing monthlyRecords & termTutes intact)
         Object.assign(student, updateData);
 
         // Handle Subject Additions
@@ -800,9 +849,12 @@ exports.updateRecordStatus = async (req, res) => {
             console.log(`Toggling Tute: ${record.tutesGiven} -> ${!record.tutesGiven}`);
             record.tutesGiven = !record.tutesGiven;
 
-            // Send WhatsApp notification if marked as given
+            // Send WhatsApp + Hutch SIM SMS notification if marked as given
             if (record.tutesGiven && student.mobile) {
                 const { sendWhatsAppMessage } = require('../utils/whatsappHelper');
+                const { sendSMS } = require('../utils/smsHelper');
+                const monthNamesEn = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+                const mName = monthNamesEn[parseInt(month)] || `Month ${parseInt(month) + 1}`;
                 const msg = `Dear Parent,
 *Eduflex Institute*
 
@@ -810,11 +862,18 @@ Student: *${student.name}*
 Index: *${student.indexNumber}*
 Subject: *${subject}* (Grade ${student.grade})
 
-Has received the Tute for this month.
+Has received the Tute for ${mName}.
 Thank you!`;
                 sendWhatsAppMessage(student.mobile, msg).catch(err => {
                     console.error("[WhatsApp] Error sending tute notification:", err.message);
                 });
+
+                if (req.body?.sendSms !== false) {
+                    const smsMsg = `Eduflex Institute: ${student.name} (${student.indexNumber}) - ${subject} (${student.grade}) ${mName} Tute issued. Thank you!`;
+                    sendSMS(student.mobile, smsMsg).catch(err => {
+                        console.error("[SMS] Error sending monthly tute notification:", err.message);
+                    });
+                }
             }
         } else {
             console.log('Invalid type');
@@ -1365,6 +1424,189 @@ Thank you!`;
         
         res.json({ message: 'Daily fee status updated', dailyFeesPaid: record.dailyFeesPaid });
     } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// Helper: parse month indexes array safely from query or body
+const parseMonthIndexes = (monthsInput) => {
+    let list = [];
+    if (Array.isArray(monthsInput)) {
+        list = monthsInput.map(m => parseInt(m, 10));
+    } else if (typeof monthsInput === 'string' && monthsInput.trim() !== '') {
+        list = monthsInput.split(',').map(m => parseInt(m.trim(), 10));
+    }
+    return Array.from(new Set(list.filter(m => !isNaN(m) && m >= 0 && m <= 11))).sort((a, b) => a - b);
+};
+
+// GET /attendance/reset-preview
+exports.previewAttendanceReset = async (req, res) => {
+    try {
+        const { months, grade, subject } = req.query;
+        const selectedMonths = parseMonthIndexes(months);
+
+        const query = {};
+        if (grade && grade !== 'all') query.grade = getGradeRegex(grade);
+        if (subject && subject !== 'all') query['enrollments.subject'] = subject;
+
+        const students = await Student.find(query).lean();
+        const ClassSession = require('../models/ClassSession');
+
+        let matchingEnrollments = 0;
+        let markedAttendanceSlots = 0;
+        let paidMonthlyCount = 0;
+        let paidDailySlots = 0;
+        let issuedTutesCount = 0;
+
+        students.forEach(stu => {
+            (stu.enrollments || []).forEach(enr => {
+                if (subject && subject !== 'all' && enr.subject !== subject) return;
+                matchingEnrollments++;
+                (enr.monthlyRecords || []).forEach(rec => {
+                    if (selectedMonths.length === 0 || selectedMonths.includes(rec.monthIndex)) {
+                        const marked = (rec.attendance || []).filter(a => a && a !== 'pending').length;
+                        markedAttendanceSlots += marked;
+                        if (rec.feePaid) paidMonthlyCount++;
+                        paidDailySlots += (rec.dailyFeesPaid || []).filter(Boolean).length;
+                        if (rec.tutesGiven) issuedTutesCount++;
+                    }
+                });
+            });
+        });
+
+        const sessionQuery = {};
+        if (selectedMonths.length > 0) sessionQuery.monthIndex = { $in: selectedMonths };
+        if (grade && grade !== 'all') sessionQuery.grade = getGradeRegex(grade);
+        if (subject && subject !== 'all') sessionQuery.subject = subject;
+        const sessionCount = await ClassSession.countDocuments(sessionQuery);
+
+        res.json({
+            studentCount: students.length,
+            matchingEnrollments,
+            markedAttendanceSlots,
+            paidMonthlyCount,
+            paidDailySlots,
+            issuedTutesCount,
+            sessionCount,
+            selectedMonths
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// POST /attendance/reset
+exports.resetAttendance = async (req, res) => {
+    try {
+        const {
+            months,
+            grade = 'all',
+            subject = 'all',
+            targetYear,
+            clearAttendance = true,
+            clearMonthlyFees = false,
+            clearDailyFees = false,
+            clearTutes = false
+        } = req.body;
+
+        const selectedMonths = parseMonthIndexes(months);
+        if (selectedMonths.length === 0) {
+            return res.status(400).json({ message: 'Please select at least one month to clear/reset.' });
+        }
+
+        const now = new Date();
+        const resolvedYear = parseInt(targetYear, 10) || (now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear());
+
+        const Subject = require('../models/Subject');
+        const ClassSession = require('../models/ClassSession');
+
+        const allSubjects = await Subject.find().lean();
+        const subjectMap = {};
+        allSubjects.forEach(s => { subjectMap[s.name] = s; });
+
+        const studentQuery = {};
+        if (grade && grade !== 'all') studentQuery.grade = getGradeRegex(grade);
+        if (subject && subject !== 'all') studentQuery['enrollments.subject'] = subject;
+
+        const students = await Student.find(studentQuery);
+
+        let studentsUpdated = 0;
+        let enrollmentsReset = 0;
+
+        for (const student of students) {
+            let modified = false;
+
+            for (const enrollment of student.enrollments || []) {
+                if (subject && subject !== 'all' && enrollment.subject !== subject) continue;
+
+                const subjectObj = subjectMap[enrollment.subject];
+                if (!Array.isArray(enrollment.monthlyRecords)) {
+                    enrollment.monthlyRecords = [];
+                }
+
+                for (const mIdx of selectedMonths) {
+                    const daysCount = getClassDaysCountForMonth(subjectObj, student.grade, resolvedYear, mIdx);
+                    let record = enrollment.monthlyRecords.find(r => r.monthIndex === mIdx);
+                    if (!record) {
+                        record = {
+                            monthIndex: mIdx,
+                            feePaid: false,
+                            feePaidDate: null,
+                            tutesGiven: false,
+                            attendance: Array(daysCount).fill('pending'),
+                            dailyFeesPaid: Array(daysCount).fill(false)
+                        };
+                        enrollment.monthlyRecords.push(record);
+                    } else {
+                        if (clearAttendance) {
+                            record.attendance = Array(daysCount).fill('pending');
+                        }
+                        if (clearMonthlyFees) {
+                            record.feePaid = false;
+                            record.feePaidDate = null;
+                        }
+                        if (clearDailyFees) {
+                            record.dailyFeesPaid = Array(daysCount).fill(false);
+                        }
+                        if (clearTutes) {
+                            record.tutesGiven = false;
+                        }
+                    }
+                    modified = true;
+                }
+
+                enrollment.monthlyRecords.sort((a, b) => a.monthIndex - b.monthIndex);
+                enrollmentsReset++;
+            }
+
+            if (modified) {
+                student.markModified('enrollments');
+                await student.save();
+                studentsUpdated++;
+            }
+        }
+
+        // Also clear matching ClassSession documents so new-year QR / auto-absent sessions start fresh
+        let sessionsCleared = 0;
+        if (clearAttendance) {
+            const sessionQuery = { monthIndex: { $in: selectedMonths } };
+            if (grade && grade !== 'all') sessionQuery.grade = getGradeRegex(grade);
+            if (subject && subject !== 'all') sessionQuery.subject = subject;
+            const deleteRes = await ClassSession.deleteMany(sessionQuery);
+            sessionsCleared = deleteRes.deletedCount || 0;
+        }
+
+        res.json({
+            success: true,
+            message: `Reset complete for ${selectedMonths.length} month(s) (Target Year: ${resolvedYear}).`,
+            studentsUpdated,
+            enrollmentsReset,
+            sessionsCleared,
+            targetYear: resolvedYear,
+            months: selectedMonths
+        });
+    } catch (error) {
+        console.error('Error in resetAttendance:', error);
         res.status(500).json({ message: error.message });
     }
 };

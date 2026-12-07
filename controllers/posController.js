@@ -18,23 +18,36 @@ exports.processCheckout = async (req, res) => {
 
         // 1. Update Student's feePaid statuses & term tutes
         const Subject = require('../models/Subject');
+        const Setting = require('../models/Setting');
+        const tuteSetting = await Setting.findOne({ key: 'tute_prices_config' }).lean();
+        const tuteClassPrices = tuteSetting?.value?.classPrices || {};
+        const tuteDefaultPrice = typeof tuteSetting?.value?.defaultPrice === 'number' ? tuteSetting.value.defaultPrice : 400;
+
         for (const item of items) {
             const enrollment = student.enrollments.find(e => e.subject === item.subject);
             if (enrollment) {
                 if (item.itemType === 'tute' || item.term !== undefined) {
                     if (!enrollment.termTutes) enrollment.termTutes = [];
                     const termNum = parseInt(item.term, 10);
+                    let resolvedTuteFee = item.amount;
+                    if (resolvedTuteFee === undefined || resolvedTuteFee === null) {
+                        const subjDoc = await Subject.findOne({ name: item.subject }).lean();
+                        const exactClassPrice = tuteClassPrices[`${item.subject}::${student.grade}`];
+                        resolvedTuteFee = exactClassPrice !== undefined
+                            ? Number(exactClassPrice)
+                            : (typeof subjDoc?.tuteFee === 'number' ? subjDoc.tuteFee : tuteDefaultPrice);
+                    }
                     let tuteRec = enrollment.termTutes.find(t => t.term === termNum);
                     if (tuteRec) {
                         tuteRec.paid = true;
                         tuteRec.issued = true;
-                        tuteRec.fee = item.amount || 400;
+                        tuteRec.fee = resolvedTuteFee;
                         tuteRec.issuedDate = new Date();
                     } else {
                         enrollment.termTutes.push({
                             term: termNum,
                             termName: item.termName || `Term ${termNum}`,
-                            fee: item.amount || 400,
+                            fee: resolvedTuteFee,
                             paid: true,
                             issued: true,
                             issuedDate: new Date()

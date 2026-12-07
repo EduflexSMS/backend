@@ -6,38 +6,62 @@ const Exam = require('../models/Exam');
 const TEACHER_SHARE_RATE = 0.8; // 80% default teacher share
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const normalizeTeacherSubjects = (user) => {
+    const raw = [];
+    if (Array.isArray(user?.assignedSubjects)) raw.push(...user.assignedSubjects);
+    if (user?.assignedSubject) raw.push(user.assignedSubject);
+    return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
+};
+
 exports.getTeacherPortalData = async (req, res) => {
     try {
         let { subject: subjectParam, teacherName, month } = req.query;
 
         const currentMonthIndex = month !== undefined && month !== '' ? parseInt(month) : new Date().getMonth();
 
-        // 1. Identify Subject
+        // 1. Identify Teacher & Subject(s)
+        let teacherUser = null;
+        if (teacherName) {
+            teacherUser = await User.findOne({ username: teacherName, role: 'teacher' });
+        }
+
+        const teacherAssignedSubjects = normalizeTeacherSubjects(teacherUser);
         let targetSubjectName = subjectParam;
 
-        if (!targetSubjectName && teacherName) {
-            const teacherUser = await User.findOne({ username: teacherName, role: 'teacher' });
-            if (teacherUser && teacherUser.assignedSubject) {
-                targetSubjectName = teacherUser.assignedSubject;
-            }
+        if (!targetSubjectName && teacherAssignedSubjects.length > 0) {
+            targetSubjectName = teacherAssignedSubjects[0];
         }
 
-        // If still not specified, try to find any subject assigned or first subject
         let subjectObj = null;
         if (targetSubjectName) {
-            subjectObj = await Subject.findOne({ name: { $regex: new RegExp(`^${targetSubjectName}$`, 'i') } });
+            const escaped = targetSubjectName.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+            subjectObj = await Subject.findOne({ name: { $regex: new RegExp(`^${escaped}$`, 'i') } });
         }
 
-        if (!subjectObj) {
-            // Fallback: pick the first available subject
+        if (!subjectObj && !teacherUser) {
+            // Fallback only for anonymous/preview requests without a specific teacher account
             subjectObj = await Subject.findOne();
         }
 
         if (!subjectObj) {
             return res.json({
-                teacher: { name: teacherName || 'Teacher', subject: 'None' },
+                teacher: {
+                    id: teacherUser?._id || null,
+                    name: teacherUser?.username || teacherName || 'Teacher',
+                    subject: teacherAssignedSubjects[0] || 'No Subject Assigned',
+                    assignedSubjects: teacherAssignedSubjects,
+                    description: teacherUser?.description || '',
+                    image: teacherUser?.image || ''
+                },
+                subject: null,
+                month: currentMonthIndex,
+                monthName: MONTH_NAMES[currentMonthIndex],
                 classes: [],
-                summary: { totalStudents: 0, grossRevenue: 0, teacherEarnings: 0, instituteShare: 0, avgAttendanceRate: 0 },
+                summary: {
+                    totalStudents: 0, totalPaid: 0, totalFree: 0, totalPending: 0,
+                    grossRevenue: 0, expectedRevenue: 0, teacherEarnings: 0, teacherExpected: 0,
+                    instituteShare: 0, avgAttendanceRate: 0
+                },
                 monthlyTrend: [],
                 exams: []
             });
@@ -46,12 +70,15 @@ exports.getTeacherPortalData = async (req, res) => {
         const subjectName = subjectObj.name;
 
         // 2. Fetch Teacher Profile
-        const teacherProfile = await User.findOne({
+        const teacherProfile = teacherUser || await User.findOne({
+            role: 'teacher',
             $or: [
-                { assignedSubject: subjectName, role: 'teacher' },
-                { username: teacherName, role: 'teacher' }
+                { assignedSubjects: subjectName },
+                { assignedSubject: subjectName },
+                ...(teacherName ? [{ username: teacherName }] : [])
             ]
-        }) || { username: teacherName || 'Teacher', assignedSubject: subjectName };
+        }) || { username: teacherName || 'Teacher', assignedSubject: subjectName, assignedSubjects: [subjectName] };
+        const profileSubjects = normalizeTeacherSubjects(teacherProfile);
 
         // 3. Fetch all Students enrolled in this Subject
         const enrolledStudents = await Student.find({
@@ -233,6 +260,7 @@ exports.getTeacherPortalData = async (req, res) => {
                 id: teacherProfile._id,
                 name: teacherProfile.username,
                 subject: subjectName,
+                assignedSubjects: profileSubjects.length > 0 ? profileSubjects : [subjectName],
                 description: teacherProfile.description || '',
                 image: teacherProfile.image || ''
             },

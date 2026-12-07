@@ -16,8 +16,10 @@ const subjectSchema = new mongoose.Schema({
         },
         startDate: { type: Date } // Optional start date for this grade's schedule
     }],
+    excludedGrades: { type: [String], default: [] }, // Grades where this subject is explicitly hidden/removed
     color: { type: String, default: '#2196f3' }, // Hex code for UI theme
     fee: { type: Number, required: true, default: 0 },
+    tuteFee: { type: Number, default: 400 },
     feeType: { type: String, enum: ['monthly', 'daily'], default: 'monthly' },
     classDaysCount: { type: Number, default: 5 }
 }, { timestamps: true });
