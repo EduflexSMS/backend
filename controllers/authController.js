@@ -97,6 +97,11 @@ const getNormalizedTeacherSubjects = (user) => {
     return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
 };
 
+const normalizeTeacherGrades = (grades) => {
+    if (!Array.isArray(grades)) return [];
+    return Array.from(new Set(grades.map(g => (typeof g === 'string' ? g.trim() : '')).filter(Boolean)));
+};
+
 const generateToken = (id) => {
     return jwt.sign({ id }, process.env.JWT_SECRET || 'secret123', {
         expiresIn: '30d',
@@ -121,12 +126,14 @@ exports.loginUser = async (req, res) => {
             }
 
             const assignedSubjects = getNormalizedTeacherSubjects(user);
+            const assignedGrades = normalizeTeacherGrades(user.assignedGrades);
             res.json({
                 _id: user._id,
                 username: user.username,
                 role: user.role,
                 assignedSubject: assignedSubjects[0] || user.assignedSubject || '',
                 assignedSubjects,
+                assignedGrades,
                 token: generateToken(user._id),
             });
         } else {
@@ -173,7 +180,7 @@ exports.registerUser = async (req, res) => {
 // @access  Private (Admin)
 exports.createTeacher = async (req, res) => {
     try {
-        const { username, password, assignedSubject, assignedSubjects, description, image } = req.body;
+        const { username, password, assignedSubject, assignedSubjects, assignedGrades, description, image } = req.body;
 
         if (!username || !password) {
             return res.status(400).json({ message: 'Username and password are required' });
@@ -191,6 +198,8 @@ exports.createTeacher = async (req, res) => {
             : (assignedSubject ? [assignedSubject] : []);
         const normalizedSubjects = Array.from(new Set(rawList.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
 
+        const normalizedGrades = normalizeTeacherGrades(assignedGrades);
+
         // Enforce teacher role
         const user = await User.create({
             username: cleanUsername,
@@ -199,6 +208,7 @@ exports.createTeacher = async (req, res) => {
             role: 'teacher',
             assignedSubject: normalizedSubjects[0] || '',
             assignedSubjects: normalizedSubjects,
+            assignedGrades: normalizedGrades,
             description: description || '',
             image: image || ''
         });
@@ -210,6 +220,7 @@ exports.createTeacher = async (req, res) => {
                 role: user.role,
                 assignedSubject: user.assignedSubject,
                 assignedSubjects: user.assignedSubjects,
+                assignedGrades: user.assignedGrades || [],
                 description: user.description,
                 image: user.image,
                 plainPassword: user.plainPassword || password
@@ -228,7 +239,7 @@ exports.createTeacher = async (req, res) => {
 exports.updateTeacher = async (req, res) => {
     try {
         const { id } = req.params;
-        const { username, password, assignedSubject, assignedSubjects, description, image } = req.body;
+        const { username, password, assignedSubject, assignedSubjects, assignedGrades, description, image } = req.body;
 
         const teacher = await User.findById(id);
         if (!teacher || teacher.role !== 'teacher') {
@@ -267,6 +278,9 @@ exports.updateTeacher = async (req, res) => {
             teacher.assignedSubject = normalized[0] || '';
         }
 
+        if (assignedGrades !== undefined) {
+            teacher.assignedGrades = normalizeTeacherGrades(assignedGrades);
+        }
         if (description !== undefined) teacher.description = description;
         if (image !== undefined) teacher.image = image;
         if (password) {
@@ -281,6 +295,7 @@ exports.updateTeacher = async (req, res) => {
             role: teacher.role,
             assignedSubject: teacher.assignedSubject,
             assignedSubjects: teacher.assignedSubjects,
+            assignedGrades: teacher.assignedGrades || [],
             description: teacher.description,
             image: teacher.image,
             plainPassword: teacher.plainPassword || password || 'password'
@@ -317,6 +332,7 @@ exports.getTeachers = async (req, res) => {
             const assignedSubjects = getNormalizedTeacherSubjects(obj);
             obj.assignedSubjects = assignedSubjects;
             obj.assignedSubject = assignedSubjects[0] || obj.assignedSubject || '';
+            obj.assignedGrades = normalizeTeacherGrades(obj.assignedGrades);
             if (!obj.plainPassword) obj.plainPassword = 'password';
             return obj;
         });

@@ -13,6 +13,14 @@ const normalizeTeacherSubjects = (user) => {
     return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
 };
 
+const normalizeGradeKey = (g) => {
+    if (!g) return '';
+    const trimmed = String(g).trim();
+    const m = trimmed.match(/^Grade\s*0*(\d+)$/i);
+    if (m) return `grade ${parseInt(m[1], 10)}`;
+    return trimmed.toLowerCase();
+};
+
 exports.getTeacherPortalData = async (req, res) => {
     try {
         let { subject: subjectParam, teacherName, month } = req.query;
@@ -50,6 +58,7 @@ exports.getTeacherPortalData = async (req, res) => {
                     name: teacherUser?.username || teacherName || 'Teacher',
                     subject: teacherAssignedSubjects[0] || 'No Subject Assigned',
                     assignedSubjects: teacherAssignedSubjects,
+                    assignedGrades: Array.isArray(teacherUser?.assignedGrades) ? teacherUser.assignedGrades : [],
                     description: teacherUser?.description || '',
                     image: teacherUser?.image || ''
                 },
@@ -85,14 +94,21 @@ exports.getTeacherPortalData = async (req, res) => {
             'enrollments.subject': subjectName
         }).lean();
 
-        // 4. Determine Grades list (from subject.gradeSchedules or student enrollments)
+        // 4. Determine Grades list (from subject.gradeSchedules or student enrollments), filtered by teacher.assignedGrades if set
         const scheduledGrades = (subjectObj.gradeSchedules || []).map(s => s.grade);
         const enrolledGrades = [...new Set(enrolledStudents.map(s => s.grade))];
-        const allGrades = [...new Set([...scheduledGrades, ...enrolledGrades])].sort((a, b) => {
-            const numA = parseInt(a.replace(/\D/g, '')) || 0;
-            const numB = parseInt(b.replace(/\D/g, '')) || 0;
-            return numA - numB;
-        });
+        const teacherAssignedGrades = Array.isArray(teacherProfile?.assignedGrades)
+            ? teacherProfile.assignedGrades.map(g => String(g).trim()).filter(Boolean)
+            : [];
+        const allowedGradeKeys = new Set(teacherAssignedGrades.map(normalizeGradeKey));
+
+        const allGrades = [...new Set([...scheduledGrades, ...enrolledGrades])]
+            .filter(g => allowedGradeKeys.size === 0 || allowedGradeKeys.has(normalizeGradeKey(g)))
+            .sort((a, b) => {
+                const numA = parseInt(a.replace(/\D/g, '')) || 0;
+                const numB = parseInt(b.replace(/\D/g, '')) || 0;
+                return numA - numB;
+            });
 
         // 5. Aggregate per Class (Subject + Grade)
         const feePerStudent = subjectObj.fee || 1000;
@@ -204,6 +220,7 @@ exports.getTeacherPortalData = async (req, res) => {
             let mPaidCount = 0;
             let mEligibleCount = 0;
             enrolledStudents.forEach(s => {
+                if (allowedGradeKeys.size > 0 && !allowedGradeKeys.has(normalizeGradeKey(s.grade))) return;
                 const enr = s.enrollments.find(e => e.subject === subjectName);
                 if (enr && !enr.isFreeCard) {
                     mEligibleCount++;
@@ -261,6 +278,7 @@ exports.getTeacherPortalData = async (req, res) => {
                 name: teacherProfile.username,
                 subject: subjectName,
                 assignedSubjects: profileSubjects.length > 0 ? profileSubjects : [subjectName],
+                assignedGrades: teacherAssignedGrades,
                 description: teacherProfile.description || '',
                 image: teacherProfile.image || ''
             },

@@ -10,6 +10,14 @@ const getNormalizedSubjects = (teacher) => {
     return Array.from(new Set(raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean)));
 };
 
+const normalizeGradeKey = (g) => {
+    if (!g) return '';
+    const trimmed = String(g).trim();
+    const m = trimmed.match(/^Grade\s*0*(\d+)$/i);
+    if (m) return `grade ${parseInt(m[1], 10)}`;
+    return trimmed.toLowerCase();
+};
+
 exports.getPaymentStats = async (req, res) => {
     try {
         const { teacherId } = req.params;
@@ -45,11 +53,18 @@ exports.getPaymentStats = async (req, res) => {
         const yearInt = parseInt(year);
 
         const students = await Student.find({ "enrollments.subject": subject.name });
+        const assignedGrades = Array.isArray(teacher.assignedGrades)
+            ? teacher.assignedGrades.map(g => String(g).trim()).filter(Boolean)
+            : [];
+        const allowedGradeKeys = new Set(assignedGrades.map(normalizeGradeKey));
 
         let paidCount = 0;
         let totalCollected = 0;
 
         students.forEach(student => {
+            if (allowedGradeKeys.size > 0 && !allowedGradeKeys.has(normalizeGradeKey(student.grade))) {
+                return;
+            }
             const enrollment = student.enrollments.find(e => e.subject === subject.name);
             if (enrollment) {
                 if (enrollment.isFreeCard) {

@@ -435,6 +435,67 @@ router.post('/toggle', async (req, res) => {
     }
 });
 
+// PUT /api/tutes/update-fee
+// Update the fee of an already-issued term tute (and sync matching transaction if present)
+router.put('/update-fee', async (req, res) => {
+    try {
+        const { studentId, term, subject, fee } = req.body;
+        const parsedFee = Number(fee);
+
+        if (!studentId || !term || isNaN(parsedFee) || parsedFee < 0) {
+            return res.status(400).json({ success: false, message: 'Valid studentId, term, and non-negative fee are required' });
+        }
+
+        const student = await Student.findById(studentId);
+        if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+
+        let enrollment = student.enrollments.find(e => subject ? e.subject === subject : isMathSubject(e.subject));
+        if (!enrollment) {
+            enrollment = student.enrollments.find(e => isMathSubject(e.subject)) || student.enrollments[0];
+        }
+        if (!enrollment || !enrollment.termTutes) {
+            return res.status(400).json({ success: false, message: 'No term tutes found for this enrollment' });
+        }
+
+        const termNum = parseInt(term, 10);
+        const tuteRecord = enrollment.termTutes.find(t => t.term === termNum);
+        if (!tuteRecord) {
+            return res.status(404).json({ success: false, message: 'Term tute record not found' });
+        }
+
+        tuteRecord.fee = parsedFee;
+        student.markModified('enrollments');
+        await student.save();
+
+        if (tuteRecord.transactionId) {
+            const txn = await Transaction.findOne({ transactionId: tuteRecord.transactionId });
+            if (txn && Array.isArray(txn.items)) {
+                let updated = false;
+                txn.items.forEach(item => {
+                    if (item.itemType === 'tute' && item.term === termNum) {
+                        item.amount = parsedFee;
+                        updated = true;
+                    }
+                });
+                if (updated) {
+                    txn.totalAmount = txn.items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+                    txn.markModified('items');
+                    await txn.save();
+                }
+            }
+        }
+
+        res.json({
+            success: true,
+            message: 'Issued tute fee updated successfully',
+            tuteRecord
+        });
+    } catch (err) {
+        console.error('[Tute Routes] Error updating tute fee:', err);
+        res.status(500).json({ success: false, message: err.message });
+    }
+});
+
 // POST /api/tutes/resend-sms
 // Re-send Hutch SIM SMS for an already issued tute
 router.post('/resend-sms', async (req, res) => {
