@@ -491,11 +491,16 @@ exports.deleteGrade = async (req, res) => {
         const { force } = req.query;
 
         const studentCount = await Student.countDocuments({ grade: gradeToDelete });
-        if (studentCount > 0 && force !== 'true') {
-            return res.status(400).json({
-                message: `Cannot delete "${gradeToDelete}" because ${studentCount} student(s) are currently enrolled in it.`,
-                studentCount
-            });
+        let deletedStudents = 0;
+        if (studentCount > 0) {
+            if (force !== 'true') {
+                return res.status(400).json({
+                    message: `Cannot delete "${gradeToDelete}" because ${studentCount} student(s) are currently enrolled in it.`,
+                    studentCount
+                });
+            }
+            const deleteResult = await Student.deleteMany({ grade: gradeToDelete });
+            deletedStudents = deleteResult.deletedCount || 0;
         }
 
         const Setting = require('../models/Setting');
@@ -517,7 +522,10 @@ exports.deleteGrade = async (req, res) => {
             }
         );
 
-        res.json({ message: `Grade "${gradeToDelete}" deleted successfully` });
+        res.json({
+            message: `Grade "${gradeToDelete}" deleted successfully`,
+            deletedStudents
+        });
     } catch (error) {
         console.error("Error in deleteGrade:", error);
         res.status(500).json({ message: error.message });
