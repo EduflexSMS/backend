@@ -116,7 +116,7 @@ exports.processCheckout = async (req, res) => {
             waMessage = req.body.customMessage;
         } else if (req.body.language === 'si') {
             const sinhalaMonths = ["ජනවාරි", "පෙබරවාරි", "මාර්තු", "අප්‍රේල්", "මැයි", "ජූනි", "ජූලි", "අගෝස්තු", "සැප්තැම්බර්", "ඔක්තෝබර්", "නොවැම්බර්", "දෙසැම්බර්"];
-            smsMessage = `Eduflex ලදුපත:\nසිසුවා: ${student.name} (${student.indexNumber})\nඅංකය: ${transactionId}\n`;
+            smsMessage = `Eduflex පන්ති ගාස්තු ගෙවීම සාර්ථකයි! (ලදුපත)\nසිසුවා: ${student.name} (${student.indexNumber})\nලදුපත් අංකය: ${transactionId}\n`;
             items.forEach(item => {
                 if (item.itemType === 'tute' || item.term !== undefined) {
                     const termNameSi = parseInt(item.term, 10) === 1 ? '1 වන වාරය (Term 1)' : parseInt(item.term, 10) === 2 ? '2 වන වාරය (Term 2)' : '3 වන වාරය (Term 3)';
@@ -127,14 +127,14 @@ exports.processCheckout = async (req, res) => {
                     smsMessage += `- ${item.subject} (${sMonth}${weekText}): රු. ${item.amount}\n`;
                 }
             });
-            smsMessage += `මුළු මුදල: රු. ${totalAmount.toLocaleString()}\nදිනය: ${new Date().toLocaleDateString()}\nස්තූතියි! Eduflex Institute`;
+            smsMessage += `ගෙවන ලද මුළු මුදල: රු. ${totalAmount.toLocaleString()}\nතත්ත්වය: මුදල් ගෙවා ඇත\nදිනය: ${new Date().toLocaleDateString()}\nස්තූතියි! Eduflex Institute`;
 
-            waMessage = `✅ *ලදුපත - Eduflex Institute*\n---------------------------------\n`;
+            waMessage = `✅ *පන්ති ගාස්තු ගෙවීමේ ලදුපත - Eduflex Institute*\n*තත්ත්වය:* ගෙවීම සාර්ථකයි (මුදල් ගෙවා ඇත)\n---------------------------------\n`;
             waMessage += `*සිසුවා:* ${student.name}\n`;
             waMessage += `*Index:* ${student.indexNumber}\n`;
             waMessage += `*ලදුපත් අංකය:* ${transactionId}\n`;
             waMessage += `*දිනය:* ${new Date().toLocaleDateString()}\n\n`;
-            waMessage += `*අයිතම:*\n`;
+            waMessage += `*ගෙවූ විෂයන් / අයිතම:*\n`;
             items.forEach(item => {
                 if (item.itemType === 'tute' || item.term !== undefined) {
                     const termNameSi = parseInt(item.term, 10) === 1 ? '1 වන වාරය (Term 1)' : parseInt(item.term, 10) === 2 ? '2 වන වාරය (Term 2)' : '3 වන වාරය (Term 3)';
@@ -145,10 +145,10 @@ exports.processCheckout = async (req, res) => {
                     waMessage += `- ${item.subject} (${sMonth}${weekText}): රු. ${item.amount}\n`;
                 }
             });
-            waMessage += `\n*මුළු මුදල: රු. ${totalAmount.toFixed(2)}*\n---------------------------------\n`;
+            waMessage += `\n*ගෙවන ලද මුළු මුදල: රු. ${totalAmount.toFixed(2)}*\n---------------------------------\n`;
             waMessage += `ස්තූතියි!\nEduflex Institute\nදුරකථන: +94789232752`;
         } else {
-            smsMessage = `Eduflex Receipt:\nStudent: ${student.name} (${student.indexNumber})\nReceipt: ${transactionId}\n`;
+            smsMessage = `Eduflex Payment Confirmed (Receipt):\nStudent: ${student.name} (${student.indexNumber})\nReceipt: ${transactionId}\n`;
             items.forEach(item => {
                 if (item.itemType === 'tute' || item.term !== undefined) {
                     smsMessage += `- ${item.subject} (Term ${item.term} Tute): Rs. ${item.amount}\n`;
@@ -157,14 +157,14 @@ exports.processCheckout = async (req, res) => {
                     smsMessage += `- ${item.subject} (${item.monthName}${weekText}): Rs. ${item.amount}\n`;
                 }
             });
-            smsMessage += `Total: Rs. ${totalAmount.toLocaleString()}\nDate: ${new Date().toLocaleDateString()}\nThank you! Eduflex`;
+            smsMessage += `Total Paid: Rs. ${totalAmount.toLocaleString()}\nStatus: PAID\nDate: ${new Date().toLocaleDateString()}\nThank you! Eduflex`;
 
-            waMessage = `✅ *Payment Receipt - Eduflex*\n---------------------------------\n`;
+            waMessage = `✅ *Payment Receipt - Eduflex*\n*Status:* Payment Confirmed (PAID)\n---------------------------------\n`;
             waMessage += `*Name:* ${student.name}\n`;
             waMessage += `*Index:* ${student.indexNumber}\n`;
             waMessage += `*Receipt No:* ${transactionId}\n`;
             waMessage += `*Date:* ${new Date().toLocaleDateString()}\n\n`;
-            waMessage += `*Items:*\n`;
+            waMessage += `*Paid Items:*\n`;
             items.forEach(item => {
                 if (item.itemType === 'tute' || item.term !== undefined) {
                     waMessage += `- ${item.subject} (Term ${item.term} Tute): Rs. ${item.amount}\n`;
