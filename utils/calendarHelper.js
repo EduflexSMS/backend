@@ -51,10 +51,10 @@ const getClassDaysCountForMonth = (subjectObj, grade, year, monthIndex) => {
     if (schedules.length === 0) {
         // Fallback to default classDay if no gradeSchedules match
         const defaultDay = subjectObj.classDay || 'Monday';
-        return getDaysCount(year, monthIndex, [defaultDay]);
+        return Math.max(5, getDaysCount(year, monthIndex, [defaultDay]));
     }
     const scheduledDays = schedules.map(s => s.day);
-    return getDaysCount(year, monthIndex, scheduledDays, schedules);
+    return Math.max(5, getDaysCount(year, monthIndex, scheduledDays, schedules));
 };
 
 module.exports = {
