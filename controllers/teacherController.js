@@ -15,10 +15,12 @@ const normalizeTeacherSubjects = (user) => {
 
 const normalizeGradeKey = (g) => {
     if (!g) return '';
-    const trimmed = String(g).trim();
-    const m = trimmed.match(/^Grade\s*0*(\d+)$/i);
-    if (m) return `grade ${parseInt(m[1], 10)}`;
-    return trimmed.toLowerCase();
+    return String(g)
+        .trim()
+        .toLowerCase()
+        .replace(/[-–—_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/\bgrade\s*0*(\d+)\b/g, 'grade $1');
 };
 
 exports.getTeacherPortalData = async (req, res) => {

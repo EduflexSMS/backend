@@ -23,10 +23,12 @@ function isGrade6To11(gradeStr) {
 // Normalize grade string for loose matching (e.g. "Grade 6" <-> "Grade 06")
 function normalizeGradeKey(gradeStr) {
     if (!gradeStr) return '';
-    const trimmed = String(gradeStr).trim();
-    const m = trimmed.match(/^Grade\s*0*(\d+)$/i);
-    if (m) return `grade ${parseInt(m[1], 10)}`;
-    return trimmed.toLowerCase();
+    return String(gradeStr)
+        .trim()
+        .toLowerCase()
+        .replace(/[-–—_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/\bgrade\s*0*(\d+)\b/g, 'grade $1');
 }
 
 async function loadTutePriceContext() {
